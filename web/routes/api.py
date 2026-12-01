@@ -119,6 +119,8 @@ echo "PRE_RESTART"
 sleep 3
 echo "Restarting containers..."
 docker compose up -d 2>&1
+# nginx config is bind-mounted, so `up -d` does not recreate nginx when only its config changed.
+docker compose restart nginx 2>&1
 echo "DONE:$NEW_VER"
 """
 

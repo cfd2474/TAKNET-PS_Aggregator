@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.0.427",
+    "date": "2026-12-01",
+    "notes": [
+      "Fixed intermittent dashboard errors and slow requests: nginx addressed the dashboard as \"dashboard\", a name the NetBird dashboard container also answers to on the internal network. nginx alternated between the two, was refused by NetBird's, and retried, which logged 40–70 errors a minute. It now uses the unique container name.",
+      "Web-UI updates now restart nginx at the end, so changes to its configuration always take effect."
+    ]
+  },
+  {
     "version": "1.0.426",
     "date": "2026-12-01",
     "notes": [

@@ -95,12 +95,30 @@ Host side: `scripts/health_snapshot_host.py` runs from a systemd timer that `ins
   - The only DC-area feeder, 1498 `20877-Phoenixnet_ADSB_RCVR` (Gaithersburg MD, owner jnash01, NetBird 100.85.160.128), sent 409 KB in the last hour, against 2–28 MB for every other feeder. Its own `:8080/data/aircraft.json` shows 3 aircraft, so the receiver itself hears almost nothing (antenna/SDR/gain/siting).
   - DC aircraft seen earlier most likely came via ADSBHub, before it stopped.
 
+## Server sweep after v1.0.426 (2026-12-01 ~22:55 UTC)
+- Update recorded (id 104, 1.0.424 → 1.0.426, success, run 1796164919). All services are up with no restarts or OOM kills. Disk is 10%, about 29 GB RAM is free, load is about 5–6 on 8 single-core sockets.
+- Aircraft 6,473 (ADSBHub 5,968), 11 feeders active, ADSBHub feed and receive both connected with no disconnects since the update, CoT sending (380 send lines in 2 min), no dashboard tracebacks.
+- **nginx → dashboard errors: the first diagnosis (a stale IP from an update race) was WRONG.** `docker compose restart nginx` did not help.
+  - Real cause: `netbird-dashboard` (compose project `/root`, service `dashboard`) is attached to `taknet-internal` and carries the network alias `dashboard`. So `dashboard` resolves to both taknet-dashboard (172.18.0.11) and netbird-dashboard (172.18.0.14). Confirmed with `getent ahosts dashboard` from nginx.
+  - nginx's `upstream dashboard { server dashboard:5000; }` round-robins both. :5000 on netbird-dashboard refuses, nginx marks it down for 10 s and retries the other: 40–70 errors a minute and a slower request each cycle. Probably present since NetBird joined the network.
+  - Fix (v1.0.427): the upstream uses `taknet-dashboard:5000`. Validated with `nginx -t` in a throwaway nginx:alpine container on taknet-internal on prod. The updater also now runs `docker compose restart nginx` after `up -d`, because the bind-mounted conf is not re-read otherwise.
+  - Rule: never address a service by its compose service name on `taknet-internal` when another project shares the network; use `container_name`. `netbird.conf` already uses `netbird-dashboard`/`netbird-server`.
+- Housekeeping done (operator OK): removed 216 exited auto-named containers. All were old `docker:cli` updater runs from 2026-02 to 2026-06, with bind mounts only, and were removed without `-v`. `taknet-updater` was kept. Disk unchanged (10%).
+- Expected or benign:
+  - CoT resets to test6/test12 (known, open), now also from "PS Aircraft" to test6.
+  - Caddy "lookup nginx"/refused, all in the 22:46 update minute. Ongoing Caddy timeout/incomplete-response entries are all NetBird gRPC streams.
+  - NetBird signal "error 5".
+  - tar1090 collectd thermal-zone and readsb "loading state FAILED" (no saved state) on a VM.
+  - beast-proxy "Tailscale peer refresh failed: 'NoneType'…" (11 since start; Tailscale unused).
+- "COT VTFD TAK Feed" (id 131, creator njaehner, tls://tak.vernontwpfirehc.gov:8089) has been paused since 2026-11-24 15:34 UTC; one email sent; rechecked every 10 min. The server actively refuses on 8089 now. Working as designed; it's the remote server.
+- Housekeeping: about 240 exited auto-named containers, 5–9 months old, are left over from updater runs before v1.0.419.
+
 ## ADSBHub restored, and Chunk J: settings Save buttons now apply .env changes (2026-12-01)
 - **Root cause of the ADSBHub outage:** ADSBHub had regenerated the CFD FS6 station's dynamic-IP ckey. Ours was the old key (112 chars against the new 109, no positional match), and the station IP was 172.116.237.108, with "Dynamic IP / Last update" at `0.0.0.0 / never`.
 - **Fix:** the operator saved the new key in Config → Services and changed the station IP at ADSBHub to 104.225.219.254. Saving had only *restarted* the feeder, which still held the old key (`.env` had 109 chars, the container 112). I ran `docker compose up -d --no-deps --no-build adsbhub-feeder aircraft-merger` on prod (operator-approved).
   - ADSBHub accepted the key a minute or so later, probably once it had applied the station change. A probe showed key+CRLF held open while LF and no-key were closed in 0.1 s.
   - Feed connected at 22:37:16 UTC and stayed up; receive connected. The merged feed went from 469 to **6,639** aircraft (6,163 from ADSBHub).
-- **Chunk J (v1.0.426, approved "yes on the save bug"):**
+- **Chunk J (v1.0.426, approved "yes on the save bug"; pushed and deployed 2026-12-01):**
   - `docker_service.recreate_compose_services(services, install_dir)` runs `docker compose up -d --no-deps --no-build <services>` in a `docker:cli` helper (`taknet-compose`) with docker.sock and INSTALL_DIR mounted, as the updater does.
   - ADSBHub Save recreates `adsbhub-feeder` and `aircraft-merger`. While an update is running it only saves, because the update recreates everything.
   - Same bug fixed in CoT push Save: `COT_SEND_CHUNK_MESSAGES` / `COT_XML_USE_TEMPLATE` are read from `os.environ`, so a dashboard restart never applied them. It now recreates `dashboard`. Mail settings were fine, since they read `.env` directly.
