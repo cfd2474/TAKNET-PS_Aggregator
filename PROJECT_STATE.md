@@ -95,8 +95,21 @@ Host side: `scripts/health_snapshot_host.py` runs from a systemd timer that `ins
   - The only DC-area feeder, 1498 `20877-Phoenixnet_ADSB_RCVR` (Gaithersburg MD, owner jnash01, NetBird 100.85.160.128), sent 409 KB in the last hour, against 2–28 MB for every other feeder. Its own `:8080/data/aircraft.json` shows 3 aircraft, so the receiver itself hears almost nothing (antenna/SDR/gain/siting).
   - DC aircraft seen earlier most likely came via ADSBHub, before it stopped.
 
+## ADSBHub restored, and Chunk J: settings Save buttons now apply .env changes (2026-12-01)
+- **Root cause of the ADSBHub outage:** ADSBHub had regenerated the CFD FS6 station's dynamic-IP ckey. Ours was the old key (112 chars against the new 109, no positional match), and the station IP was 172.116.237.108, with "Dynamic IP / Last update" at `0.0.0.0 / never`.
+- **Fix:** the operator saved the new key in Config → Services and changed the station IP at ADSBHub to 104.225.219.254. Saving had only *restarted* the feeder, which still held the old key (`.env` had 109 chars, the container 112). I ran `docker compose up -d --no-deps --no-build adsbhub-feeder aircraft-merger` on prod (operator-approved).
+  - ADSBHub accepted the key a minute or so later, probably once it had applied the station change. A probe showed key+CRLF held open while LF and no-key were closed in 0.1 s.
+  - Feed connected at 22:37:16 UTC and stayed up; receive connected. The merged feed went from 469 to **6,639** aircraft (6,163 from ADSBHub).
+- **Chunk J (v1.0.426, approved "yes on the save bug"):**
+  - `docker_service.recreate_compose_services(services, install_dir)` runs `docker compose up -d --no-deps --no-build <services>` in a `docker:cli` helper (`taknet-compose`) with docker.sock and INSTALL_DIR mounted, as the updater does.
+  - ADSBHub Save recreates `adsbhub-feeder` and `aircraft-merger`. While an update is running it only saves, because the update recreates everything.
+  - Same bug fixed in CoT push Save: `COT_SEND_CHUNK_MESSAGES` / `COT_XML_USE_TEMPLATE` are read from `os.environ`, so a dashboard restart never applied them. It now recreates `dashboard`. Mail settings were fine, since they read `.env` directly.
+  - Tests: the helper command, mounts and exit codes (fake client); the ADSBHub route recreates both services and quotes the key in `.env`; the updater-running path skips; CoT push recreates the dashboard.
+  - On prod, the same helper invocation ran as a no-op: it found the same compose project and reported "Running" for both, exit 0.
+- Still open: the feeder retries every 15 s with no backoff. That's harmless now, but it is how months of rejected connections piled up.
+
 ## Chunk I: "Reboot server" button on Config → Services (approved 2026-12-01)
-**Status:** implemented as v1.0.425 and tested locally; committed, not pushed. Not yet exercised on prod; that needs one real reboot at a time the operator chooses.
+**Status:** implemented as v1.0.425, tested locally and pushed 2026-12-01. Not yet exercised on prod; that needs one real reboot at a time the operator chooses.
 - Verified on prod before building, without rebooting:
   - `docker:cli` (sha256:fb125438f5f1) ships BusyBox `nsenter`.
   - The host has `systemctl`, and `docker` is enabled at boot.

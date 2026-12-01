@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.0.426",
+    "date": "2026-12-01",
+    "notes": [
+      "Config → Services → ADSBHub: Save now applies a new client key or a changed feed/receive setting. It used to only restart the ADSBHub services, which kept their old settings, so a new key was never used until the next update.",
+      "Config → Services → CoT push: Save now applies the chunk size and XML template settings, for the same reason.",
+      "Both now recreate just the affected services in the background, using the same helper the web-UI updater uses."
+    ]
+  },
+  {
     "version": "1.0.425",
     "date": "2026-12-01",
     "notes": [

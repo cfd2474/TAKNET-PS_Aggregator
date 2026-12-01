@@ -55,6 +55,42 @@ def restart_container(name):
         return False, str(e)
 
 
+COMPOSE_HELPER_NAME = "taknet-compose"
+
+
+def recreate_compose_services(services, install_dir, timeout=180):
+    """Recreate compose services so they pick up .env changes; a restart keeps the old environment.
+
+    Runs `docker compose up -d` for just these services in a docker:cli helper with the install
+    dir bind-mounted, as the web-UI updater does. Returns (ok, output).
+    """
+    client = get_client()
+    if not client:
+        return False, "Docker not available"
+    try:
+        client.containers.get(COMPOSE_HELPER_NAME).remove(force=True)
+    except Exception:
+        pass
+    try:
+        helper = client.containers.run(
+            "docker:cli",
+            command=["docker", "compose", "up", "-d", "--no-deps", "--no-build", *services],
+            volumes={
+                "/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"},
+                install_dir: {"bind": install_dir, "mode": "rw"},
+            },
+            working_dir=install_dir,
+            name=COMPOSE_HELPER_NAME,
+            detach=True,
+        )
+        result = helper.wait(timeout=timeout)
+        output = helper.logs().decode("utf-8", errors="replace")
+        helper.remove(force=True)
+        return result.get("StatusCode") == 0, output
+    except Exception as e:
+        return False, str(e)
+
+
 def get_logs(name, tail=100):
     """Get last N lines of container logs."""
     client = get_client()

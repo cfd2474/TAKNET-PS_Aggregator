@@ -18,6 +18,7 @@ from models import enrich_feeder_mlat_display
 from models import filter_feeders_for_user, feeder_stats_from_rows, user_can_access_feeder
 from models import is_network_aircraft_source, is_direct_aircraft_source
 from services.docker_service import (get_containers, restart_container, get_logs,
+                                      recreate_compose_services,
                                       enroll_netbird,
                                       disconnect_netbird, get_client as _get_docker_client,
                                       get_caddy_status, get_caddy_certs, force_renew_caddy_cert)
@@ -1218,13 +1219,15 @@ def get_adsbhub_settings():
     })
 
 
-def _restart_adsbhub_containers_background():
-    """Run container restarts in background so the HTTP request can return immediately."""
-    for name in ("taknet-adsbhub-feeder", "taknet-aircraft-merger"):
-        try:
-            restart_container(name)
-        except Exception as e:
-            print(f"[api] Background restart {name}: {e}")
+ADSBHUB_SERVICES = ("adsbhub-feeder", "aircraft-merger")
+
+
+def _apply_adsbhub_settings_background():
+    """Recreate the ADSBHub services in the background so they read the new .env.
+
+    A plain restart would keep the old key and flags."""
+    ok, output = recreate_compose_services(ADSBHUB_SERVICES, INSTALL_DIR)
+    print(f"[api] ADSBHub settings apply {'ok' if ok else 'FAILED'}: {output.strip()[-500:]}")
 
 
 def _write_receive_enabled_to_volume(enabled):
@@ -1240,7 +1243,7 @@ def _write_receive_enabled_to_volume(enabled):
 @bp.route("/settings/adsbhub", methods=["POST"])
 @admin_required
 def set_adsbhub_settings():
-    """Update ADSBHub flags and client key in .env; write receive_enabled to shared volume; restart adsbhub-feeder and aircraft-merger in background."""
+    """Update ADSBHub flags and client key in .env; write receive_enabled to shared volume; recreate adsbhub-feeder and aircraft-merger in background."""
     data = request.get_json() or {}
     feed = data.get("feed_enabled", False)
     receive = data.get("receive_enabled", False)
@@ -1249,12 +1252,17 @@ def set_adsbhub_settings():
     _persist_env_var("ADSBHUB_RECEIVE_ENABLED", "true" if receive else "false")
     _persist_env_var("ADSBHUB_CLIENT_KEY", client_key)
     _write_receive_enabled_to_volume(receive)
-    # Restart containers in background so we don't timeout (restarts can take 30+ s each)
-    thread = threading.Thread(target=_restart_adsbhub_containers_background, daemon=True)
+    if _update_running or _updater_container_running():
+        # The update recreates every service, which applies the new settings.
+        return jsonify({
+            "success": True,
+            "message": "ADSBHub settings saved. An update is running; they take effect when it finishes.",
+        })
+    thread = threading.Thread(target=_apply_adsbhub_settings_background, daemon=True)
     thread.start()
     return jsonify({
         "success": True,
-        "message": "ADSBHub settings saved. Services are restarting in the background (refresh containers in a moment).",
+        "message": "ADSBHub settings saved. The ADSBHub services are being recreated in the background (refresh containers in a moment).",
     })
 
 
@@ -1415,11 +1423,11 @@ def set_mail_settings():
 # ── CoT push (Config → Services): chunk size + XML template toggle ───────────
 
 def _restart_dashboard_background():
-    """Apply .env changes that affect the dashboard container environment."""
-    try:
-        restart_container("taknet-dashboard")
-    except Exception as e:
-        print(f"[api] Background restart taknet-dashboard: {e}")
+    """Recreate the dashboard so it reads the new .env; a plain restart keeps the old environment.
+
+    The helper container outlives this process, which the recreate replaces."""
+    ok, output = recreate_compose_services(("dashboard",), INSTALL_DIR)
+    print(f"[api] Dashboard recreate {'ok' if ok else 'FAILED'}: {output.strip()[-500:]}")
 
 
 @bp.route("/settings/cot-push", methods=["GET"])
