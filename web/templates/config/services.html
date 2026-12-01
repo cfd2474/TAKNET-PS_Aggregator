@@ -249,6 +249,17 @@
     </div>
 </div>
 
+<!-- Reboot Server card -->
+<div class="card" style="margin-bottom:16px;">
+    <div class="card-header">
+        <div>
+            <h3>Reboot Server</h3>
+            <p style="font-size:12px;color:var(--text-muted);margin-top:2px;">Reboot the whole host. Feeders, outputs and this dashboard are offline until it is back up (usually a few minutes).</p>
+        </div>
+        <button class="btn btn-danger" id="reboot-server-btn" onclick="rebootServer()" style="white-space:nowrap;">Reboot Server</button>
+    </div>
+</div>
+
 <div class="card">
     <div class="card-header">
         <h3>Docker Containers</h3>
@@ -617,6 +628,80 @@ async function restartAll() {
         document.getElementById('restart-close-btn').style.display = 'block';
         document.getElementById('restart-all-btn').disabled = false;
     }
+}
+
+function setRestartModalState(title, msg, tone, busy) {
+    const colors = {
+        info: ['rgba(59,130,246,0.08)', 'rgba(59,130,246,0.2)', 'var(--accent)'],
+        ok:   ['rgba(34,197,94,0.08)',  'rgba(34,197,94,0.2)',  'var(--green)'],
+        err:  ['rgba(239,68,68,0.08)',  'rgba(239,68,68,0.2)',  'var(--red)'],
+    }[tone];
+    document.getElementById('restart-modal-title').textContent = title;
+    document.getElementById('restart-spinner').style.display = busy ? 'inline-block' : 'none';
+    document.getElementById('restart-status-bar').style.background = colors[0];
+    document.getElementById('restart-status-bar').style.borderColor = colors[1];
+    document.getElementById('restart-status-msg').style.color = colors[2];
+    document.getElementById('restart-status-msg').textContent = msg;
+    document.getElementById('restart-close-btn').style.display = busy ? 'none' : 'block';
+}
+
+async function dashboardIsUp() {
+    try {
+        const r = await fetch('/api/status?t=' + Date.now(), { cache: 'no-store' });
+        return r.ok;
+    } catch (e) {
+        return false;
+    }
+}
+
+const REBOOT_POLL_MS = 5000;
+const REBOOT_GIVE_UP_MS = 15 * 60 * 1000;
+
+async function rebootServer() {
+    const typed = prompt('Reboot the whole server? Feeders, outputs and this dashboard go offline until it is back up.\n\nType REBOOT to confirm.');
+    if (typed === null) return;
+    if (typed.trim() !== 'REBOOT') { alert('Not rebooted: confirmation text did not match.'); return; }
+
+    const btn = document.getElementById('reboot-server-btn');
+    btn.disabled = true;
+    document.getElementById('restart-log').textContent = '';
+    setRestartModalState('Rebooting Server', 'Requesting reboot...', 'info', true);
+    document.getElementById('restart-modal').classList.add('show');
+
+    try {
+        const r = await fetch('/api/system/reboot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ confirm: 'REBOOT' }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    } catch (e) {
+        setRestartModalState('Reboot Failed', '✗ ' + e.message, 'err', false);
+        btn.disabled = false;
+        return;
+    }
+
+    // Wait for the dashboard to go down, then to come back.
+    const started = Date.now();
+    let wentDown = false;
+    const elapsed = () => Math.round((Date.now() - started) / 1000);
+    while (Date.now() - started < REBOOT_GIVE_UP_MS) {
+        await new Promise(res => setTimeout(res, REBOOT_POLL_MS));
+        const up = await dashboardIsUp();
+        if (!up && !wentDown) wentDown = true;
+        if (up && wentDown) {
+            setRestartModalState('Server Back Up', '✓ Server rebooted and the dashboard is back (' + elapsed() + ' s).', 'ok', false);
+            btn.disabled = false;
+            loadContainers();
+            return;
+        }
+        setRestartModalState('Rebooting Server',
+            (wentDown ? 'Server is restarting... ' : 'Waiting for the server to shut down... ') + elapsed() + ' s', 'info', true);
+    }
+    setRestartModalState('Still Waiting',
+        'The dashboard has not answered for 15 minutes. Check the server; reload this page once it is back.', 'err', false);
+    btn.disabled = false;
 }
 
 function closeRestartModal() {

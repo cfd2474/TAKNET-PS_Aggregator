@@ -931,6 +931,27 @@ def docker_restart_all():
     return jsonify({"success": True, "output": output})
 
 
+@bp.route("/system/reboot", methods=["POST"])
+@admin_required
+def system_reboot():
+    """Reboot the host. Body must be {"confirm": "REBOOT"}."""
+    from services.cert_monitor import log_activity
+    from services.host_power import REBOOT_CONFIRM_TEXT, reboot_host
+
+    body = request.get_json(silent=True) or {}
+    if (body.get("confirm") or "").strip() != REBOOT_CONFIRM_TEXT:
+        return jsonify({"success": False, "error": f"Type {REBOOT_CONFIRM_TEXT} to confirm"}), 400
+    ok, msg = reboot_host(
+        _get_docker_client(),
+        current_user.username,
+        updater_running=_update_running or _updater_container_running(),
+        log_activity=log_activity,
+    )
+    if not ok:
+        return jsonify({"success": False, "error": msg}), 409
+    return jsonify({"success": True, "message": msg}), 202
+
+
 @bp.route("/docker/containers/<name>/restart", methods=["POST"])
 @admin_required
 def docker_restart(n):

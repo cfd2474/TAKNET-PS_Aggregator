@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.0.425",
+    "date": "2026-12-01",
+    "notes": [
+      "Config → Services has a Reboot Server button (admins only). You confirm by typing REBOOT; the host reboots 5 seconds later, and a status window waits for the dashboard to come back and shows how long it took. Each reboot is recorded in the activity log with who requested it. It refuses to run while an update is in progress."
+    ]
+  },
+  {
     "version": "1.0.424",
     "date": "2026-11-08",
     "notes": [

@@ -81,6 +81,45 @@ Host side: `scripts/health_snapshot_host.py` runs from a systemd timer that `ins
 - Python changes need `docker compose up -d --build`.
 - CLAUDE.md §6 and §8 were copied from another project. §8's host 209.182.235.108 is the sim_sensor server. The production host for this project (104.225.219.254) is now documented in `docs/REMOTE_SERVER.md` (2026-10-31, compiled from docs, no access exercised).
 
+## 2026-12-01 investigations (operator asked: ADSBHub no traffic; jnash01 not seeing DC aircraft)
+- **ADSBHub: both directions are refused by ADSBHub.** Prod is on 1.0.424; the host restarted at about 17:48 PT on 2026-12-01.
+  - Feed (`adsbhub-feeder` → data.adsbhub.org:5001): connects and sends the CLIENTKEY, and the server closes the connection 0.10–0.15 s later with no message. This repeats every 15 s (935 times in 4 h).
+  - Receive (merger → :5002): accepted, then closed immediately with zero bytes. The same happens from the host by hand.
+  - Egress IP is 104.225.219.254 (ipify and ifconfig.me). The key reaches the container intact (112 chars; it is single-quoted in `.env`, so its two `$` are not interpolated; the hashes match).
+  - Conclusion: ADSBHub is not accepting this station, either the key/station (inactive, key regenerated, or the station set to a static IP or another protocol) or an IP block, possibly caused by the 15 s reconnect loop. The 5002 refusal follows, because ADSBHub serves only active feeders. Needs the operator to check the station on adsbhub.org; we cannot see the account.
+  - Follow-up, from the operator's screenshot of the adsbhub.org profile: Data Access IP 1 = 104.225.219.254, protocol SBS. So the receive allow-list is right, and the refusal is about the feeding station ("CFD FS6"). Our Services UI labels the key "Station dynamic IP key (CLIENTKEY)", so that station must be the dynamic-IP type with a matching key. Asked the operator for the station page.
+  - With ADSBHub down and the only JSON feed disabled, the merged feed is direct feeders only: 474 aircraft at about 14:00 PT, against a daytime baseline of about 7,300.
+- **jnash01 vs admin map: no per-user filtering exists.**
+  - `/tar1090/`, `/tar1090-direct/`, `/data/aircraft.json` (nginx → merger/tar1090) and `/api/aircraft.json` (`login_required_any`) have no role or owner logic. Every login gets identical data. Differences can only come from the view chosen (Merged / tar1090 All / tar1090 Direct), browser-side tar1090 filters (localStorage), or the time of viewing.
+  - DC coverage now: 1 aircraft within 60 nm of DC in both the merged and direct feeds.
+  - The only DC-area feeder, 1498 `20877-Phoenixnet_ADSB_RCVR` (Gaithersburg MD, owner jnash01, NetBird 100.85.160.128), sent 409 KB in the last hour, against 2–28 MB for every other feeder. Its own `:8080/data/aircraft.json` shows 3 aircraft, so the receiver itself hears almost nothing (antenna/SDR/gain/siting).
+  - DC aircraft seen earlier most likely came via ADSBHub, before it stopped.
+
+## Chunk I: "Reboot server" button on Config → Services (approved 2026-12-01)
+**Status:** implemented as v1.0.425 and tested locally; committed, not pushed. Not yet exercised on prod; that needs one real reboot at a time the operator chooses.
+- Verified on prod before building, without rebooting:
+  - `docker:cli` (sha256:fb125438f5f1) ships BusyBox `nsenter`.
+  - The host has `systemctl`, and `docker` is enabled at boot.
+  - `docker run --rm --privileged --pid=host docker:cli nsenter -t 1 -m -u -i -n -p -- sh -c "hostname; systemctl is-system-running"` printed the host's hostname (`leckliter-takserver`) and `running`.
+- Built:
+  - `web/services/host_power.py` (`reboot_host`, client injected).
+  - `POST /api/system/reboot` (admin_required; `{"confirm":"REBOOT"}`; 202; 409 while an updater is running or when Docker fails).
+  - A Services page card and a dialog that polls `/api/status` until the dashboard goes down and comes back (gives up after 15 min).
+- Tests:
+  - Route: anonymous is redirected; network_admin gets 403; wrong or missing confirmation gets 400 with nothing started; an updater running gets 409.
+  - The container spec is checked: privileged, pid=host, name `taknet-reboot`, `sleep 5; nsenter … systemctl reboot`. The activity row is written. A Docker error or no client gets 409.
+  - In Node, the dialog flow covers cancel, wrong text, refused, normal (down then up) and never-back. The page script parses.
+- Gotcha caught by the test: a `
+` written through a bash heredoc landed as a real newline inside a JS string literal and broke the page script. Use the Edit tool for JS string escapes.
+- Plan as approved:
+- Mechanism: the same pattern as the updater. The dashboard uses docker.sock to start a short-lived `docker:cli` container named `taknet-reboot` with `privileged`, `pid_mode=host`, running `sleep 5; nsenter -t 1 -m -u -i -n -p -- systemctl reboot`. The delay lets the HTTP response and activity log entry land first. The stack returns on boot through `restart: unless-stopped`, as shown by the 2026-12-01 restart.
+- Plan:
+  1. `services/host_power.py`: `reboot_host(requested_by)`. Refuses while `taknet-updater` is running, and logs to activity_log.
+  2. `POST /api/system/reboot`: `admin_required` (not network_admin), body `{"confirm": "REBOOT"}`.
+  3. Services page: a "Reboot server" card next to Soft Reset, with a confirm dialog that requires typing REBOOT. Afterwards a modal polls `/api/health` (or version) until the dashboard answers, then reports the downtime.
+  4. Tests: role gating, confirm text, the updater-running refusal, and the container spec (mocked docker client). JS checked in Node.
+  5. Release v1.0.425. Prod verification requires one real reboot, at a time the operator chooses.
+
 ## Chunk H: ADSB Direct output speaks the ADSBExchange RapidAPI convention (2026-11-08)
 **Status:** implemented as v1.0.424 and tested locally; committed but not pushed.
 - Plugin facts (operator's screenshot of the plugin's API Config): Server Mode "ADSBEx RapidApi" has an API Key field and an API URL field (default `https://adsbexchange-com1.p.rapidapi.com/v2`). It requests `<base>/lat/44.010000/lon/-88.580000/dist/120/`, so the `lat44.01` form in the request was a typo and is not supported. The header name is still inferred from RapidAPI convention (`X-RapidAPI-Key`), not observed.
